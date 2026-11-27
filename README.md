@@ -156,13 +156,14 @@ All endpoints require constant-time Bearer token or OIDC authentication (`Author
 
 | Capability | Community Edition (Apache 2.0) | Zatency Cache Enterprise |
 | :--- | :---: | :---: |
-| Tenant-isolated exact SHA-256 & semantic cosine cache | Included | Included |
-| Bounded LRU capacity & per-entry TTL eviction | Included | Included |
-| Real-time token & USD savings telemetry (`/v1/cache/stats`) | Included | Included |
-| Distributed Redis Enterprise / Valkey cluster backend | Roadmap | Included |
-| Voyage AI / ONNX dense cross-encoder reranking | — | Included |
-| Automatic CDC cache invalidation via `zatency-stream` | — | Included |
-| Immutable SOC 2 / HIPAA cache-access audit logs (`zatency-ledger`) | — | Included |
+| Tenant-isolated exact SHA-256 & semantic cosine cache | ✅ | ✅ |
+| Bounded LRU capacity & per-entry TTL eviction | ✅ | ✅ |
+| Real-time token & USD savings telemetry (`/v1/cache/stats`) | ✅ | ✅ |
+| Distributed Redis Enterprise / Valkey cluster backend | Roadmap | ✅ |
+| Voyage AI / ONNX dense cross-encoder reranking | — | ✅ |
+| Automatic CDC cache invalidation via `zatency-stream` | — | ✅ |
+| Immutable SOC 2 / HIPAA cache-access audit logs | — | ✅ |
+
 
 > **Enterprise Deployment:** Evaluating distributed Redis/Valkey clusters, dense cross-encoder reranking, or single-tenant VPC SLAs? [Schedule an Architecture Session](https://zatency.com/contact) or review the [System Architecture Blueprint](https://zatency.com/architecture).
 
