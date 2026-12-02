@@ -18,6 +18,7 @@
 - [Quickstart](#quickstart)
 - [API Reference](#api-reference)
 - [Configuration](#configuration)
+- [Security & Observability](#security--observability)
 - [Open-Core vs. Enterprise Edition](#open-core-vs-enterprise-edition)
 - [Ecosystem Integration](#ecosystem-integration)
 
@@ -25,9 +26,9 @@
 
 ## Overview
 
-**`zatency-cache`** is the distributed semantic caching and prompt deduplication proxy of the **[Zatency Platform](https://github.com/zatency)**. It sits transparently in front of OpenAI-compatible inference endpoints (**[`zatency-shield`](https://github.com/zatency/zatency-shield)**, **[`zatency-edge`](https://github.com/zatency/zatency-edge)**, **vLLM**, or frontier APIs)—serving exact and semantically equivalent enterprise queries in **under 4ms** while cutting recurring LLM token spend by up to **70%**.
+**`zatency-cache`** is the distributed semantic caching and prompt deduplication proxy of the **[Zatency Platform](https://github.com/zatency)**. It sits transparently in front of OpenAI-compatible inference endpoints (**[`zatency-shield`](https://github.com/zatency/zatency-shield)**, **[`zatency-edge`](https://github.com/zatency/zatency-edge)**, **vLLM**, or frontier APIs)—serving exact and semantically equivalent enterprise queries in **under 4ms** while significantly reducing recurring LLM token volume and upstream compute spend.
 
-Engineered for **single-tenant private VPCs (AWS, Microsoft Azure, Google Cloud)** and **air-gapped deployments**, `zatency-cache` enforces cryptographic tenant isolation by `(X-Tenant-ID, model)`, prevents cross-tenant data leakage, and provides real-time USD and token savings attribution via Prometheus OpenMetrics.
+Engineered for **single-tenant private VPCs (AWS, Microsoft Azure, Google Cloud)** and **physically air-gapped deployments**, `zatency-cache` enforces cryptographic tenant isolation by `(X-Tenant-ID, model)`, prevents cross-tenant data leakage, and provides real-time USD and token savings attribution via Prometheus OpenMetrics.
 
 ---
 
@@ -44,7 +45,7 @@ sequenceDiagram
     participant Shield as zatency-shield (:8080)
 
     Caller->>+Cache: POST /v1/chat/completions (X-Tenant-ID, model, prompt)
-    Cache->>Cache: Tenant Partition Guard & Policy Check (X-Cache-Control)
+    Cache->>Cache: Constant-time auth (zck-...) & policy check (X-Cache-Control)
     Cache->>+Store: O(1) Exact SHA-256 Lookup (tenant + model namespace)
     alt Exact Hash HIT (<1ms)
         Store-->>Cache: Cached completion + usage metadata
@@ -73,6 +74,7 @@ sequenceDiagram
 - **Granular Cache-Control Headers:** Supports per-request `X-Cache-Control: no-cache`, dynamic `X-Cache-Threshold` overrides (e.g., `0.96`), custom `X-Cache-TTL`, and instant tenant purging (`DELETE /v1/cache/{tenant_id}`).
 - **Bounded LRU + TTL Eviction:** Enforces deterministic memory caps and automatic TTL expiration to prevent stale responses or out-of-memory conditions under burst traffic.
 - **Real-Time TCO & Token Savings Ledger:** Continuously computes `hit_ratio`, `exact_hits`, `semantic_hits`, `total_tokens_saved`, and `total_cost_saved_usd` per tenant.
+- **Zero-Config Local Sandbox:** Boots immediately out-of-the-box in `local_sandbox` mode with deterministic local embeddings and in-memory LRU storage—zero external Redis or upstream API keys required for local testing.
 
 ---
 
@@ -83,13 +85,34 @@ sequenceDiagram
 | **Repeated System / RAG Prompts** | `HIT` (Exact SHA-256) | **< 1.0 ms** | 0 tokens | **~100% per hit** |
 | **Paraphrased Support / Policy Queries** | `SEMANTIC_HIT` (Cosine >= 0.96) | **< 4.0 ms** | 0 tokens | **~100% per hit** |
 | **Net-New / Uncached Queries** | `MISS` (Pass-through to Shield) | Upstream + ~1.2 ms | 100% upstream | Baseline |
-| **Blended Enterprise Traffic (45% Hit Rate)** | Mixed (`HIT` + `SEMANTIC_HIT`) | **~2.8 ms (cached)** | -45% to -70% | **Up to 70% TCO savings** |
+| **Blended Enterprise Traffic (45% Hit Rate)** | Mixed (`HIT` + `SEMANTIC_HIT`) | **~2.8 ms (cached)** | -45% to -70%* | **Up to 70% TCO reduction*** |
+
+*\*Note: Blended enterprise figures reflect internal simulations at a 45% combined exact/semantic cache-hit rate; actual token and cost reductions vary depending on prompt repetition and workload complexity.*
 
 ---
 
 ## Quickstart
 
-### 1. Run the Local Zero-Dependency Sandbox
+### Option 1: Run with Docker (Recommended)
+
+```bash
+git clone https://github.com/zatency/zatency-cache.git
+cd zatency-cache
+
+docker build -t zatency-cache .
+
+# 1. Local Sandbox Mode (zero external dependencies)
+docker run -p 8084:8084 zatency-cache
+
+# 2. Connected Runtime Mode (Forwarding misses to zatency-shield + Redis)
+docker run -p 8084:8084 \
+  -e ZATENCY_UPSTREAM_URL="http://zatency-shield:8080" \
+  -e ZATENCY_REDIS_URL="redis://redis:6379/0" \
+  -e CACHE_GATEWAY_KEY="zck-your-secret-gateway-key" \
+  zatency-cache
+```
+
+### Option 2: Run from Source
 
 ```bash
 git clone https://github.com/zatency/zatency-cache.git
@@ -101,15 +124,13 @@ pip install -e ".[dev]"
 ruff check src tests
 python -m pytest -v
 
-export ZATENCY_CACHE_API_KEY="zt_cache_local_dev_key"
 uvicorn src.main:app --host 0.0.0.0 --port 8084
 ```
 
-### 2. Send an OpenAI-Compatible Completion & Inspect Cache Headers
+### Send an OpenAI-Compatible Completion & Inspect Cache Headers
 
 ```bash
 curl -i -X POST http://localhost:8084/v1/chat/completions \
-  -H "Authorization: Bearer $ZATENCY_CACHE_API_KEY" \
   -H "X-Tenant-ID: acme-finserv-prod" \
   -H "X-Cache-Threshold: 0.95" \
   -H "Content-Type: application/json" \
@@ -125,15 +146,15 @@ curl -i -X POST http://localhost:8084/v1/chat/completions \
 
 ## API Reference
 
-All endpoints require constant-time Bearer token or OIDC authentication (`Authorization: Bearer <token>`) and expose Prometheus telemetry at `GET /metrics`.
+All `/v1/*` endpoints support constant-time Bearer token authentication (`Authorization: Bearer zck-...`) when `CACHE_GATEWAY_KEY` is configured and expose Prometheus telemetry at `GET /metrics`.
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/v1/chat/completions` | OpenAI-compatible proxy checking `(X-Tenant-ID, model)` exact and semantic caches before forwarding misses upstream. |
 | `GET` | `/v1/cache/stats/{tenant_id}` | Returns per-tenant `hit_ratio`, `exact_hits`, `semantic_hits`, `total_tokens_saved`, and `total_cost_saved_usd`. |
 | `DELETE` | `/v1/cache/{tenant_id}` | Immediately invalidates and purges all cached entries belonging to a specific `tenant_id`. |
-| `GET` | `/health` | Service liveness probe and active mode (`proxy` vs. `local_sandbox`). |
-| `GET` | `/ready` | Readiness probe reporting active similarity threshold, max LRU entries, and TTL configuration. |
+| `GET` | `/health` | Service liveness probe (`200 OK` JSON). |
+| `GET` | `/ready` | Readiness probe reporting active similarity threshold, max LRU entries, and backing store mode (`redis` vs. `local_sandbox`). |
 | `GET` | `/metrics` | Prometheus OpenMetrics endpoint (`zatency_cache_lookups_total`, latency histograms, and token savings counters). |
 
 ---
@@ -142,13 +163,22 @@ All endpoints require constant-time Bearer token or OIDC authentication (`Author
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `ZATENCY_CACHE_PORT` | `8084` | HTTP/2 listen port for the `zatency-cache` proxy. |
-| `ZATENCY_CACHE_API_KEY` | *(Required)* | Constant-time Bearer secret for API authentication. |
+| `BIND_HOST` | `0.0.0.0` | Network interface bind address. |
+| `BIND_PORT` | `8084` | HTTP/2 listen port for the `zatency-cache` proxy. |
+| `CACHE_GATEWAY_KEY` | *(empty — open local mode)* | Constant-time Bearer token (`zck-...`) enforced on `/v1/*` endpoints. |
 | `ZATENCY_UPSTREAM_URL` | `http://localhost:8080` | Downstream OpenAI-compatible endpoint (`zatency-shield` or `vLLM`). |
 | `ZATENCY_SIMILARITY_THRESHOLD` | `0.95` | Default cosine similarity threshold (`0.0`–`1.0`) for `SEMANTIC_HIT` matches. |
 | `ZATENCY_CACHE_MAX_ENTRIES` | `50000` | Maximum bounded LRU entries held in memory before eviction. |
 | `ZATENCY_CACHE_TTL_SECONDS` | `3600` | Default time-to-live (in seconds) for cached completions. |
-| `ZATENCY_REDIS_URL` | *(Optional)* | Redis / Valkey connection URI for distributed multi-node cluster mode. |
+| `ZATENCY_REDIS_URL` | *(empty — in-memory LRU)* | Redis / Valkey connection URI for distributed multi-node cluster mode. |
+
+---
+
+## Security & Observability
+
+- **Container & Transport Hardening:** Runs as a non-root container user (`zatency`), enforces constant-time API key comparison (`hmac.compare_digest`), and injects `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on all responses.
+- **Health & Readiness Probes:** Exposes `GET /health` (liveness check) and `GET /ready` (readiness probe reporting active similarity threshold, LRU capacity, and backing store state) for Kubernetes (`EKS` / `AKS` / `GKE`).
+- **Prometheus Telemetry:** Exposes `GET /metrics` (`zatency_cache_lookups_total`, `zatency_cache_hit_latency_seconds`, `zatency_cache_tokens_saved_total`) for real-time hit-ratio and TCO savings observability.
 
 ---
 
@@ -163,7 +193,6 @@ All endpoints require constant-time Bearer token or OIDC authentication (`Author
 | Voyage AI / ONNX dense cross-encoder reranking | — | ✅ |
 | Automatic CDC cache invalidation via `zatency-stream` | — | ✅ |
 | Immutable SOC 2 / HIPAA cache-access audit logs | — | ✅ |
-
 
 > **Enterprise Deployment:** Evaluating distributed Redis/Valkey clusters, dense cross-encoder reranking, or single-tenant VPC SLAs? [Schedule an Architecture Session](https://zatency.com/contact) or review the [System Architecture Blueprint](https://zatency.com/architecture).
 
